@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import sys
 from argparse import ArgumentParser
 from functools import reduce
 from pathlib import Path
@@ -35,6 +34,4 @@ def main(arguments: Sequence[str] | None = None) -> None:
             filename.write_text(formatted)
             reformatted.append(filename)
     if reformatted:
-        sys.stdout.write(
-            f'Reformatted {len(reformatted)} files:\n' + '\n'.join(map(str, reformatted)) + '\n'
-        )
+        print(f'Reformatted {len(reformatted)} files:', *reformatted, sep='\n')  # noqa: T201
