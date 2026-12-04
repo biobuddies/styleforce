@@ -2,11 +2,13 @@
 title: check_call and check_output instead of checked run
 ---
 
-For a discarded result, use `check_call` when the process does not need pipe handling.
-Use `check_output` for piped stdout or `capture_output=True`, whether or not the caller uses
-stdout. Pass `stderr=PIPE` when the original call captured both streams. Keep `run` when it needs
-to send input without capturing stdout or to pipe stderr alone. The unchecked rule handles
-explicit `check=False`. Bare `run` changes only beside `from subprocess import run`, sparing
+Use [`check_call`](https://docs.python.org/3/library/subprocess.html#subprocess.check_call) for
+discarded results without pipes. It waits for the process without reading from its pipes, so a
+full pipe can block the child. Use
+[`check_output`](https://docs.python.org/3/library/subprocess.html#subprocess.check_output) when
+stdout is already piped. It drains stdout, and `stderr=PIPE` preserves separately captured stderr
+on `CalledProcessError`. Keep `run` for input-only calls that stream stdout and for redirects whose
+values are unknown. The unchecked rule handles explicit `check=False`. Bare `run` changes only beside `from subprocess import run`, sparing
 `asyncio.run`. Ruff F401 drops unused imports.
 
 ```grit
@@ -25,10 +27,19 @@ pattern checked_run($bare, $prefix, $arguments) {
 
 pattern call_statements($bare) {
     some bubble($bare) checked_run($bare, $prefix, $arguments) as $call where {
+        $arguments <: [$first, ...],
+        $arguments <: not some $positional where {
+            $positional <: not keyword_argument(),
+            $positional <: after $first
+        },
         $arguments <: not some or {
             `capture_output=$_`,
             `input=$_`,
-            keyword_argument(value=or { `PIPE`, `subprocess.PIPE` })
+            keyword_argument(name=or { `stdin`, `stdout`, `stderr` }, value=$stream) where {
+                $stream <: not or {
+                    `None`, `DEVNULL`, `subprocess.DEVNULL`, `STDOUT`, `subprocess.STDOUT`
+                }
+            }
         },
         $arguments <: some `check=True` => .,
         $call => `$[prefix]check_call($arguments)`
@@ -252,4 +263,16 @@ import subprocess
 from asyncio import run
 
 message = run(fetch_email(sender, subject, check=True))
+```
+
+## Keeps aliased pipes and positional redirects out of check_call
+
+Synthetic.
+
+```python
+from subprocess import PIPE as pipe
+from subprocess import run
+
+run(['git', 'status'], stderr=pipe, check=True)
+run(['git', 'status'], -1, None, None, pipe, check=True)
 ```

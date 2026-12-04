@@ -22,10 +22,19 @@ pattern unchecked_run($bare, $arguments) {
 
 pattern unchecked_call($bare) {
     some bubble($bare) unchecked_run($bare, $arguments) as $call where {
+        $arguments <: [$first, ...],
+        $arguments <: not some $positional where {
+            $positional <: not keyword_argument(),
+            $positional <: after $first
+        },
         $arguments <: not some or {
             `capture_output=$_`,
             `input=$_`,
-            keyword_argument(value=or { `PIPE`, `subprocess.PIPE` })
+            keyword_argument(name=or { `stdin`, `stdout`, `stderr` }, value=$stream) where {
+                $stream <: not or {
+                    `None`, `DEVNULL`, `subprocess.DEVNULL`, `STDOUT`, `subprocess.STDOUT`
+                }
+            }
         },
         $arguments <: some `check=False` => .,
         $call => `with contextlib.suppress(subprocess.CalledProcessError):
@@ -264,4 +273,15 @@ def check_output_unchecked(*args, **kwargs):
 
 
 check_output_unchecked(['git', 'status'])
+```
+
+## Keeps an unknown redirect out of check_call
+
+Synthetic.
+
+```python
+from subprocess import PIPE as pipe
+from subprocess import run
+
+run(['git', 'status'], stderr=pipe, check=False)
 ```
