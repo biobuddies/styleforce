@@ -2,8 +2,9 @@
 title: Suppress nonzero exits from run with check=False
 ---
 
-For a discarded result, suppress `CalledProcessError` around `check_call`. When reading stdout,
-catch `CalledProcessError` inline and recover its output. Preserve stderr capture for `capture_output=True`.
+Use [`call`](https://docs.python.org/3/library/subprocess.html#subprocess.call) for unchecked
+commands without pipes when only the exit code matters or the result is discarded. Use `check_output` to drain pipes. When reading stdout, catch
+`CalledProcessError` inline and recover its output. Preserve stderr capture for `capture_output=True`.
 Rewrites use direct imports. Errors that prevent the process from running still propagate.
 
 ```grit
@@ -20,9 +21,8 @@ pattern unchecked_run($bare, $arguments) {
     }
 }
 
-pattern unchecked_call($bare) {
-    some bubble($bare) unchecked_run($bare, $arguments) as $call where {
-        $arguments <: [$first, ...],
+pattern call_arguments($arguments) {
+    [$first, ...] where {
         $arguments <: not some $positional where {
             $positional <: not keyword_argument(),
             $positional <: after $first
@@ -35,10 +35,58 @@ pattern unchecked_call($bare) {
                     `None`, `DEVNULL`, `subprocess.DEVNULL`, `STDOUT`, `subprocess.STDOUT`
                 }
             }
+        }
+    }
+}
+
+pattern to_call($bare) {
+    unchecked_run($bare, $arguments) as $run where {
+        $arguments <: call_arguments($arguments),
+        $arguments <: some `check=False` => .,
+        $run => `call($arguments)`
+    }
+}
+
+pattern unchecked_call($bare) {
+    some bubble($bare) to_call($bare)
+}
+
+pattern unchecked_returncode($bare) {
+    `$run.returncode` as $status where {
+        $run <: unchecked_run($bare, $arguments),
+        $status <: not within or {
+            assignment(left=$status), augmented_assignment(left=$status),
+            delete_statement(), for_statement(left=$status)
+        },
+        $arguments <: call_arguments($arguments),
+        $arguments <: some `check=False` => .,
+        $status => `call($arguments)`
+    }
+}
+
+pattern assigned_returncode($bare, $statements) {
+    some bubble($bare, $statements) `$result = $run` as $assignment where {
+        $result <: identifier(),
+        $run <: unchecked_run($bare, $arguments),
+        $arguments <: call_arguments($arguments),
+        $arguments <: not contains identifier() as $read where { $read <: $result },
+        $statements <: some $use where {
+            $use <: after $assignment,
+            $use <: or { `$consumer($result.returncode)`, `return $result.returncode` },
+            $use <: contains attribute(object=$result, attribute=`returncode`) as $status,
+            $use <: not contains identifier() as $read where {
+                $read <: $result,
+                $read <: not within attribute(object=$read, attribute=`returncode`)
+            }
+        },
+        $statements <: not some $other where {
+            $other <: not $assignment,
+            $other <: not $use,
+            $other <: contains identifier() as $read where { $read <: $result }
         },
         $arguments <: some `check=False` => .,
-        $call => `with suppress(CalledProcessError):
-    check_call($arguments)`
+        $run => `call($arguments)`,
+        $status => $result
     }
 }
 
@@ -145,7 +193,12 @@ module($statements) where {
     $stdout = false,
     if ($statements <: or {
         unchecked_call($bare),
-        contains block(statements=$body) where { $body <: unchecked_call($bare) }
+        contains unchecked_returncode($bare),
+        assigned_returncode($bare, $statements),
+        contains block(statements=$body) where { $body <: unchecked_call($bare) },
+        contains function_definition(body=block(statements=$body)) where {
+            $body <: assigned_returncode($bare, $body)
+        }
     }) { $plain = true },
     if ($statements <: or {
         unchecked_piped_call($bare),
@@ -159,11 +212,13 @@ module($statements) where {
         $added = [],
         $subprocess_import = ``,
         $contextlib_import = ``,
-        $statements <: not contains shadows_name(name=`CalledProcessError`, source="subprocess"),
-        if ($statements <: not some subprocess_import(name=`CalledProcessError`)) {
-            $added += "CalledProcessError"
+        if (or { $piped <: true, $stdout <: true }) {
+            $statements <: not contains shadows_name(name=`CalledProcessError`, source="subprocess"),
+            if ($statements <: not some subprocess_import(name=`CalledProcessError`)) {
+                $added += "CalledProcessError"
+            }
         },
-        if (or { $plain <: true, $piped <: true }) {
+        if ($piped <: true) {
             $statements <: not contains shadows_name(name=`suppress`, source="contextlib"),
             if ($statements <: not some `from contextlib import $names` where {
                 $names <: contains `suppress` as $bound where { $bound <: not within aliased_import() }
@@ -173,8 +228,8 @@ module($statements) where {
             }
         },
         if ($plain <: true) {
-            $statements <: not contains shadows_name(name=`check_call`, source="subprocess"),
-            if ($statements <: not some subprocess_import(name=`check_call`)) { $added += "check_call" }
+            $statements <: not contains shadows_name(name=`call`, source="subprocess"),
+            if ($statements <: not some subprocess_import(name=`call`)) { $added += "call" }
         },
         if ($stdout <: true) { $statements <: not contains `process_error` },
         if (or { $piped <: true, $stdout <: true }) {
@@ -202,6 +257,11 @@ $[contextlib_import]$subprocess_import`
             }
         },
         $statements <: maybe unchecked_call($bare),
+        $statements <: maybe contains bubble($bare) unchecked_returncode($bare),
+        $statements <: maybe assigned_returncode($bare, $statements),
+        $statements <: maybe contains bubble($bare) function_definition(body=block(statements=$body)) where {
+            $body <: assigned_returncode($bare, $body)
+        },
         $statements <: maybe unchecked_piped_call($bare),
         $statements <: maybe unchecked_stdout_statement($bare),
         $statements <: maybe contains bubble($bare) block(statements=$body) where {
@@ -217,7 +277,7 @@ $[contextlib_import]$subprocess_import`
 }
 ```
 
-## Rewrites qualified calls and suppresses nonzero exits
+## Rewrites a discarded result with call
 
 Synthetic.
 
@@ -229,12 +289,10 @@ subprocess.run(['git', 'fetch'], check=False)
 
 ```python
 import subprocess
-from contextlib import suppress
-from subprocess import CalledProcessError, check_call
+from subprocess import call
 
 
-with suppress(CalledProcessError):
-    check_call(['git', 'fetch'])
+call(['git', 'fetch'])
 ```
 
 ## Measles TABR keeps stdout on failure
@@ -298,7 +356,7 @@ except CalledProcessError as process_error:
     head = process_error.output
 ```
 
-## Keeps a result that still needs to be a CompletedProcess
+## Rewrites a result used only for its exit code
 
 Synthetic.
 
@@ -307,6 +365,44 @@ from subprocess import run
 
 result = run(['git', 'status'], check=False)
 print(result.returncode)
+```
+
+```python
+from subprocess import run
+from subprocess import call
+
+
+result = call(['git', 'status'])
+print(result)
+```
+
+## Rewrites an inline returncode read
+
+Synthetic.
+
+```python
+import subprocess
+
+print(subprocess.run(['git', 'status'], check=False).returncode)
+```
+
+```python
+import subprocess
+from subprocess import call
+
+
+print(call(['git', 'status']))
+```
+
+## Keeps a result whose stdout is also read
+
+Synthetic.
+
+```python
+from subprocess import run
+
+result = run(['git', 'status'], check=False, capture_output=True)
+print(result.returncode, result.stdout)
 ```
 
 ## Drains unchecked piped statements
@@ -329,13 +425,26 @@ with suppress(CalledProcessError):
     check_output(['git', 'status'])
 ```
 
-## Keeps an unknown redirect out of check_call
+## Keeps a stderr-only pipe on run
 
-Synthetic.
+Synthetic. The alias supplies `PIPE`. `call` cannot drain it, and `check_output` would also capture
+stdout, which this command streams.
 
 ```python
 from subprocess import PIPE as pipe
 from subprocess import run
 
 run(['git', 'status'], stderr=pipe, check=False)
+```
+
+## Keeps an unresolved redirect on run
+
+Synthetic. A caller can pass a pipe as `destination`.
+
+```python
+from subprocess import run
+
+
+def status(destination):
+    run(['git', 'status'], stderr=destination, check=False)
 ```
