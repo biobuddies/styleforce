@@ -19,10 +19,10 @@ import styleforce
 if TYPE_CHECKING:
     from pytest import Metafunc
 
-_PATTERNS = Path(styleforce.__file__).parent / '.grit' / 'patterns'
+PATTERNS = Path(styleforce.__file__).parent / '.grit' / 'patterns'
 
 
-def _parse(markdown: str) -> list[tuple[str, tuple[str, str, str, str]]]:
+def parse(markdown: str) -> list[tuple[str, tuple[str, str, str, str]]]:
     pattern, title, language, filename, buffer, fences, sections = '', None, None, '', [], [], []
     for line in markdown.splitlines():
         if language is None and line.startswith('```'):
@@ -51,8 +51,8 @@ def pytest_generate_tests(metafunc: Metafunc) -> None:
     if 'sample' not in metafunc.fixturenames:
         return
     arguments, identifiers = [], []
-    for markdown in sorted(_PATTERNS.rglob('*.md')):
-        for title, sample in _parse(markdown.read_text()):
+    for markdown in sorted(PATTERNS.rglob('*.md')):
+        for title, sample in parse(markdown.read_text()):
             arguments.append(sample)
-            identifiers.append(f'{markdown.relative_to(_PATTERNS).with_suffix("")}::{title}')
+            identifiers.append(f'{markdown.relative_to(PATTERNS).with_suffix("")}::{title}')
     metafunc.parametrize('sample', arguments, ids=identifiers)

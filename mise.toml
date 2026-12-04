@@ -31,6 +31,9 @@ tabr="$prefix$((10#${count:-0} + 1))"
 gh release create "$tabr" --generate-notes --target "$(git rev-parse HEAD)"
 '''
 
+[tasks.pre-commit-all]
+depends = ['styleforce-self']
+
 [tasks.prebuilt]
 description = "Copy the released wheel's engine unless present, e.g. --refresh-package styleforce"
 run = '''
@@ -39,6 +42,12 @@ set -o errexit -o nounset -o pipefail
 # abi3 and gitignored; run outside the checkout, so the source package cannot shadow the wheel
 [[ $# -eq 0 && -f styleforce/_native.abi3.so ]] || cp "$(cd /tmp && uvx "$@" --with styleforce \
     python -c 'import styleforce._native as native; print(native.__file__)')" styleforce/
+'''
+
+[tasks.styleforce-self]
+depends = ['prebuilt']
+run = '''
+git ls-files -z -- '*.py' | xargs -0 python -c 'from styleforce import main; main()'
 '''
 
 [tasks.test]
