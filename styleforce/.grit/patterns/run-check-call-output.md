@@ -7,8 +7,7 @@ discarded results without pipes. Use
 [`check_output`](https://docs.python.org/3/library/subprocess.html#subprocess.check_output) when
 stdout is already piped. It drains stdout, and `stderr=PIPE` preserves separately captured stderr
 on `CalledProcessError`. As concessions, the rule keeps `run` for input-only calls that stream
-stdout and for redirects whose values it cannot resolve. `check_output` would capture streamed
-stdout, and an unresolved redirect might be a pipe. The unchecked rule handles explicit
+stdout and for redirects whose values it cannot resolve. The unchecked rule handles explicit
 `check=False`. Bare `run` changes only beside `from subprocess import run`, sparing `asyncio.run`.
 Ruff F401 drops unused imports.
 
@@ -237,7 +236,8 @@ except CalledProcessError as error:
 
 ## Drains piped output and preserves input-only streaming
 
-Synthetic.
+Synthetic. The `git apply` call sends input and streams stdout. `check_call` rejects `input=`, while
+`check_output` would capture stdout.
 
 ```python
 from subprocess import PIPE, run
@@ -268,7 +268,8 @@ message = run(fetch_email(sender, subject, check=True))
 
 ## Keeps aliased pipes and positional redirects out of check_call
 
-Synthetic.
+Synthetic. An alias or positional argument can supply a pipe, so the rule keeps `run` when it cannot
+resolve the redirect.
 
 ```python
 from subprocess import PIPE as pipe
