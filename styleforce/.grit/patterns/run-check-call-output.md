@@ -7,9 +7,9 @@ discarded results without pipes. Use
 [`check_output`](https://docs.python.org/3/library/subprocess.html#subprocess.check_output) when
 stdout is already piped. It drains stdout, and `stderr=PIPE` preserves separately captured stderr
 on `CalledProcessError`. As concessions, the rule keeps `run` for input-only calls that stream
-stdout and for redirects whose values it cannot resolve. The unchecked rule handles explicit
-`check=False`. Bare `run` changes only beside `from subprocess import run`, sparing `asyncio.run`.
-Ruff F401 drops unused imports.
+stdout and for redirects whose values it cannot resolve. See also [run-unchecked.md](run-unchecked.md).
+Bare `run` changes only beside `from subprocess import run`, sparing `asyncio.run`. Ruff F401 drops
+unused imports.
 
 ```grit
 engine marzano(0.1)
