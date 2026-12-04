@@ -3,8 +3,7 @@ title: check_call and check_output instead of checked run
 ---
 
 Use [`check_call`](https://docs.python.org/3/library/subprocess.html#subprocess.check_call) for
-discarded results without pipes. It waits for the process without reading from its pipes, so a
-full pipe can block the child. Use
+discarded results without pipes. Use
 [`check_output`](https://docs.python.org/3/library/subprocess.html#subprocess.check_output) when
 stdout is already piped. It drains stdout, and `stderr=PIPE` preserves separately captured stderr
 on `CalledProcessError`. Keep `run` for input-only calls that stream stdout and for redirects whose
