@@ -38,13 +38,21 @@ module($statements) where {
             }
         }
     } where {
-        $statements <: not contains shadows_exit_name(name=$bound),
+        $statements <: not contains shadows_exit_name(name=$bound) as $shadow where {
+            $shadow <: not function_definition(name=$other) where { $other <: not $bound },
+            $shadow <: not within function_definition(body=$body) where {
+                $body <: contains $shadow
+            }
+        },
         $statements <: contains bubble($bound, $qualified) call(
             function=$function, arguments=argument_list($arguments)
         ) as $statement where {
             $function <: or {
                 attribute(object=$bound, attribute=`exit`) where { $qualified <: true },
                 $bound where { $qualified <: false }
+            },
+            $statement <: not within function_definition() as $scope where {
+                $scope <: contains shadows_exit_name(name=$bound)
             },
             $statement <: within or {
                 block(statements=$siblings),
@@ -168,6 +176,7 @@ import sys
 callback = sys.exit
 result = sys.exit(1)
 
+
 def stop():
     return sys.exit(2)
 ```
@@ -182,9 +191,10 @@ quit(1)
 connection.exit(1)
 ```
 
-## Parameter shadows stay put
+## Parameter and local shadows stay put inside their function
 
-Synthetic. Concession: resolving parameter shadows requires distinguishing imported references.
+Synthetic. Concession: a function binding `sys` or the `exit` alias keeps its own calls, even when
+they precede the binding.
 
 ```python
 import sys
@@ -193,9 +203,41 @@ from sys import exit as sysexit
 sys.exit(1)
 sysexit(1)
 
+
 def stop(sys, sysexit):
     sys.exit(2)
     sysexit(2)
+
+
+def replace():
+    sys = fake
+    sys.exit(3)
+
+
+def other():
+    sys.exit(4)
+```
+
+```python
+import sys
+from sys import exit as sysexit
+
+raise SystemExit(1)
+raise SystemExit(1)
+
+
+def stop(sys, sysexit):
+    sys.exit(2)
+    sysexit(2)
+
+
+def replace():
+    sys = fake
+    sys.exit(3)
+
+
+def other():
+    raise SystemExit(4)
 ```
 
 ## Reassigned exit bindings stay put
