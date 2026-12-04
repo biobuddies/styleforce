@@ -3,15 +3,15 @@
 from __future__ import annotations
 
 from re import escape
-from subprocess import PIPE, run
+from subprocess import check_output
 
 from pytest import raises
 
 import styleforce
 
 
-def _ruff(source: str) -> str:
-    return run(['ruff', 'format', '-'], check=True, input=source, stdout=PIPE, text=True).stdout
+def ruff(source: str) -> str:
+    return check_output(['ruff', 'format', '-'], input=source, text=True)
 
 
 def test_sample(sample: tuple[str, str, str, str]) -> None:
@@ -21,4 +21,4 @@ def test_sample(sample: tuple[str, str, str, str]) -> None:
             styleforce.apply(pattern, before, filename)
     else:
         actual = styleforce.apply(pattern, before, filename)
-        assert _ruff(actual) == _ruff(after), actual
+        assert ruff(actual) == ruff(after), actual
