@@ -7,7 +7,7 @@ discarded results without pipes. Use
 [`check_output`](https://docs.python.org/3/library/subprocess.html#subprocess.check_output) when
 stdout is already piped. It drains stdout, and `stderr=PIPE` preserves separately captured stderr
 on `CalledProcessError`. As concessions, the rule keeps `run` for input-only calls that stream
-stdout and for redirects whose values it cannot resolve. See also [run-unchecked.md](run-unchecked.md).
+stdout and for redirects whose values it cannot resolve. See also [unchecked-call.md](unchecked-call.md).
 Rewrites use direct subprocess imports. Bare `run` changes only beside
 `from subprocess import run`, sparing `asyncio.run`. Ruff F401 drops
 unused imports.
@@ -116,7 +116,7 @@ module($statements) where {
                 $names <: contains aliased_import(name=$original) where { $original <: "check_call" }
             }
         }) {
-            log(message="ERROR: run-check-call-output: check_call is shadowed or aliased")
+            log(message="ERROR: check-call-check-output: check_call is shadowed or aliased")
         },
         $needs_check_call = true
     },
@@ -331,7 +331,7 @@ def fetch(check_call):
 ```
 
 ```error
-RuntimeError: run-check-call-output: check_call is shadowed or aliased
+RuntimeError: check-call-check-output: check_call is shadowed or aliased
 ```
 
 ## Rejects a rewrite when check_call is imported under an alias
@@ -346,5 +346,5 @@ run(['git', 'fetch'], check=True)
 ```
 
 ```error
-RuntimeError: run-check-call-output: check_call is shadowed or aliased
+RuntimeError: check-call-check-output: check_call is shadowed or aliased
 ```
