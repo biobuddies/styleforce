@@ -105,6 +105,21 @@ module($statements) where {
         some subprocess_import(name=`run`) where { $bare = true },
         some `import subprocess`
     },
+    $needs_check_call = false,
+    if ($statements <: or {
+        call_statements($bare),
+        contains block(statements=$body) where { $body <: call_statements($bare) }
+    }) {
+        if ($statements <: contains or {
+            shadows_name(name=`check_call`, source="subprocess"),
+            `from subprocess import $names` where {
+                $names <: contains aliased_import(name=$original) where { $original <: "check_call" }
+            }
+        }) {
+            log(message="ERROR: run-check-call-output: check_call is shadowed or aliased")
+        },
+        $needs_check_call = true
+    },
     $added = [],
     if ($statements <: or {
         contains output_attribute($bare),
@@ -118,11 +133,7 @@ module($statements) where {
             if ($statements <: not some subprocess_import(name=`PIPE`)) { $added += "PIPE" }
         }
     },
-    if ($statements <: or {
-        call_statements($bare),
-        contains block(statements=$body) where { $body <: call_statements($bare) }
-    }) {
-        $statements <: not contains shadows_name(name=`check_call`, source="subprocess"),
+    if ($needs_check_call <: true) {
         if ($statements <: not some subprocess_import(name=`check_call`)) { $added += "check_call" }
     },
     $joined = join(list=$added, separator=", "),
@@ -306,7 +317,7 @@ run(['git', 'status'], stderr=pipe, check=True)
 run(['git', 'status'], -1, None, None, pipe, check=True)
 ```
 
-## Keeps a qualified call when the direct name is shadowed
+## Rejects a rewrite when check_call is shadowed
 
 Synthetic.
 
@@ -317,4 +328,23 @@ import subprocess
 def fetch(check_call):
     subprocess.run(['git', 'fetch'], check=True)
     return check_call()
+```
+
+```error
+RuntimeError: run-check-call-output: check_call is shadowed or aliased
+```
+
+## Rejects a rewrite when check_call is imported under an alias
+
+Synthetic.
+
+```python
+from subprocess import check_call as invoke
+from subprocess import run
+
+run(['git', 'fetch'], check=True)
+```
+
+```error
+RuntimeError: run-check-call-output: check_call is shadowed or aliased
 ```
