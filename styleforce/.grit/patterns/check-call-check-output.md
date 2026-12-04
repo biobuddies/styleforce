@@ -110,13 +110,20 @@ module($statements) where {
         call_statements($bare),
         contains block(statements=$body) where { $body <: call_statements($bare) }
     }) {
-        if ($statements <: contains or {
-            shadows_name(name=`check_call`, source="subprocess"),
-            `from subprocess import $names` where {
-                $names <: contains aliased_import(name=$original) where { $original <: "check_call" }
+        if ($statements <: contains shadows_name(name=`check_call`, source="subprocess")) {
+            log(message="ERROR: check-call-check-output: check_call is shadowed")
+        } else {
+            if ($statements <: contains `from subprocess import $names` where {
+                $names <: contains aliased_import(name=$original, alias=$alias) where {
+                    $original <: "check_call"
+                }
+            }) {
+                $message = join(
+                    list=["ERROR: check-call-check-output: check_call is imported as ", $alias],
+                    separator=""
+                ),
+                log(message=$message)
             }
-        }) {
-            log(message="ERROR: check-call-check-output: check_call is shadowed or aliased")
         },
         $needs_check_call = true
     },
@@ -331,7 +338,7 @@ def fetch(check_call):
 ```
 
 ```error
-RuntimeError: check-call-check-output: check_call is shadowed or aliased
+RuntimeError: check-call-check-output: check_call is shadowed
 ```
 
 ## Rejects a rewrite when check_call is imported under an alias
@@ -346,5 +353,5 @@ run(['git', 'fetch'], check=True)
 ```
 
 ```error
-RuntimeError: check-call-check-output: check_call is shadowed or aliased
+RuntimeError: check-call-check-output: check_call is imported as invoke
 ```
