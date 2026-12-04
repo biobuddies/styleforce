@@ -2,14 +2,12 @@
 title: check_call and check_output instead of checked run
 ---
 
-`run(..., check=True)` spells out what `check_call` and `check_output` already mean. A statement
-becomes `check_call`; reading `.stdout` from `stdout=PIPE` or `capture_output=True` becomes
-`check_output`. `capture_output` also captured stderr, which `check_output` lets reach the terminal,
-so a `try` that might read `CalledProcessError.stderr` stays put. Statements piping stdout or
-stderr, or passing `input`, stay put: `check_call` would deadlock or reject them. Unchecked `run`,
-such as measles tolerating a failing `mise tabr`, has no checked twin and stays put; so does
-`Popen`, which never checks. Bare `run` changes only beside `from subprocess import run`, sparing
-`asyncio.run`. Ruff F401 drops a `run` or `PIPE` left unused.
+For a discarded result, use `check_call` when the process does not need pipe handling.
+Use `check_output` for piped stdout or `capture_output=True`, whether or not the caller uses
+stdout. Pass `stderr=PIPE` when the original call captured both streams. Keep `run` when it needs
+to send input without capturing stdout or to pipe stderr alone. The unchecked rule handles
+explicit `check=False`. Bare `run` changes only beside `from subprocess import run`, sparing
+`asyncio.run`. Ruff F401 drops unused imports.
 
 ```grit
 engine marzano(0.1)
@@ -37,15 +35,31 @@ pattern call_statements($bare) {
     }
 }
 
-pattern output_attribute($bare) {
+pattern capture_stdout($arguments, $prefix) {
+    or {
+        some or { `stdout=PIPE`, `stdout=subprocess.PIPE` } => .,
+        some `capture_output=True` as $capture where {
+            $arguments <: not some or { `stdout=$_`, `stderr=$_` },
+            $capture => `stderr=$[prefix]PIPE`
+        }
+    }
+}
+
+pattern output_statements($bare, $prefix) {
+    some bubble($bare, $prefix) checked_run($bare, $prefix, $arguments) as $call where {
+        $arguments <: capture_stdout($arguments, $prefix),
+        $arguments <: maybe some `input=None` => .,
+        $arguments <: some `check=True` => .,
+        $call => `$[prefix]check_output($arguments)`
+    }
+}
+
+pattern output_attribute($bare, $prefix) {
     `$call.stdout` as $output where {
         $call <: checked_run($bare, $prefix, $arguments),
-        $arguments <: or {
-            some or { `stdout=PIPE`, `stdout=subprocess.PIPE` } as $keyword,
-            some `capture_output=True` as $keyword where { $output <: not within try_statement() }
-        },
+        $arguments <: capture_stdout($arguments, $prefix),
+        $arguments <: maybe some `input=None` => .,
         $arguments <: some `check=True` => .,
-        $keyword => .,
         $output => `$[prefix]check_output($arguments)`
     }
 }
@@ -62,8 +76,16 @@ module($statements) where {
     $statements <: maybe contains `from subprocess import $names` as $import where {
         $names <: contains `run`,
         $added = [],
-        if ($statements <: contains output_attribute($bare)) {
-            if ($names <: not contains `check_output`) { $added += "check_output" }
+        $bare_prefix = ``,
+        if ($statements <: or {
+            contains output_attribute($bare, $bare_prefix),
+            output_statements($bare, $bare_prefix),
+            contains block(statements=$body) where { $body <: output_statements($bare, $bare_prefix) }
+        }) {
+            if ($names <: not contains `check_output`) { $added += "check_output" },
+            if ($names <: not contains `PIPE`) {
+                if ($statements <: contains keyword_argument(name=`capture_output`, value=`True`)) { $added += "PIPE" }
+            }
         },
         if ($statements <: or {
             call_statements($bare),
@@ -79,7 +101,11 @@ module($statements) where {
     $statements <: maybe contains bubble($bare) block(statements=$body) where {
         $body <: call_statements($bare)
     },
-    $statements <: maybe contains bubble($bare) output_attribute($bare)
+    $statements <: maybe output_statements($bare, $output_prefix),
+    $statements <: maybe contains bubble($bare) block(statements=$body) where {
+        $body <: output_statements($bare, $output_prefix)
+    },
+    $statements <: maybe contains bubble($bare) output_attribute($bare, $output_prefix)
 }
 ```
 
@@ -103,24 +129,6 @@ def _ruff(source: str) -> str:
     return check_output(['ruff', 'format', '-'], input=source, text=True)
 ```
 
-## Measles TABR stays put while unchecked
-
-From [measles `tabr`](https://github.com/biobuddies/measles/pull/122).
-
-```python
-from subprocess import DEVNULL, CalledProcessError, call, check_output, run
-
-
-def tabr() -> str:
-    tabr = (
-        getenv('TABR')
-        or run(
-            ['mise', 'tabr'], capture_output=True, check=False, cwd=workdir, text=True
-        ).stdout.strip()
-    )
-    return validate_name('TABR', tabr) if tabr else ''
-```
-
 ## Checked measles TABR reuses the import
 
 Synthetic: the measles `tabr` expression, checked.
@@ -140,11 +148,14 @@ def tabr() -> str:
 ```
 
 ```python
-from subprocess import DEVNULL, CalledProcessError, call, check_output, run
+from subprocess import DEVNULL, CalledProcessError, call, check_output, run, PIPE
 
 
 def tabr() -> str:
-    tabr = getenv('TABR') or check_output(['mise', 'tabr'], cwd=workdir, text=True).strip()
+    tabr = (
+        getenv('TABR')
+        or check_output(['mise', 'tabr'], stderr=PIPE, cwd=workdir, text=True).strip()
+    )
     return validate_name('TABR', tabr) if tabr else ''
 ```
 
@@ -172,7 +183,7 @@ finally:
     check_call(['git', 'rm', '--force', str(test_path)], stderr=STDOUT)
 ```
 
-## Qualified calls stay qualified
+## Rewrites qualified subprocess.run calls
 
 Synthetic.
 
@@ -190,7 +201,7 @@ subprocess.check_call(['git', 'fetch'])
 head = subprocess.check_output(['git', 'rev-parse', 'HEAD'])
 ```
 
-## Captured stderr inside try stays put
+## Preserves captured stderr on failure
 
 Synthetic.
 
@@ -203,7 +214,16 @@ except CalledProcessError as error:
     raise ValueError(error.stderr) from error
 ```
 
-## Piped and fed statements stay put
+```python
+from subprocess import CalledProcessError, run, check_output, PIPE
+
+try:
+    tabr = check_output(['mise', 'tabr'], stderr=PIPE, text=True)
+except CalledProcessError as error:
+    raise ValueError(error.stderr) from error
+```
+
+## Drains piped output and preserves input-only streaming
 
 Synthetic.
 
@@ -213,6 +233,14 @@ from subprocess import PIPE, run
 run(['git', 'status'], check=True, stdout=PIPE)
 run(['git', 'apply'], check=True, input=patch)
 run(['git', 'diff'], capture_output=True, check=True)
+```
+
+```python
+from subprocess import PIPE, run, check_output
+
+check_output(['git', 'status'])
+run(['git', 'apply'], check=True, input=patch)
+check_output(['git', 'diff'], stderr=PIPE)
 ```
 
 ## asyncio run stays put
