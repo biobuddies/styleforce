@@ -8,17 +8,18 @@ discarded results without pipes. Use
 stdout is already piped. It drains stdout, and `stderr=PIPE` preserves separately captured stderr
 on `CalledProcessError`. As concessions, the rule keeps `run` for input-only calls that stream
 stdout and for redirects whose values it cannot resolve. See also [run-unchecked.md](run-unchecked.md).
-Bare `run` changes only beside `from subprocess import run`, sparing `asyncio.run`. Ruff F401 drops
+Rewrites use direct subprocess imports. Bare `run` changes only beside
+`from subprocess import run`, sparing `asyncio.run`. Ruff F401 drops
 unused imports.
 
 ```grit
 engine marzano(0.1)
 language python
 
-pattern checked_run($bare, $prefix, $arguments) {
+pattern checked_run($bare, $arguments) {
     or {
-        `run($arguments)` where { $bare <: true, $prefix = `` },
-        `subprocess.run($arguments)` where { $prefix = `subprocess.` }
+        `run($arguments)` where { $bare <: true },
+        `subprocess.run($arguments)`
     } where {
         $arguments <: some `check=True`,
         $arguments <: not some or { list_splat(), dictionary_splat() }
@@ -26,7 +27,7 @@ pattern checked_run($bare, $prefix, $arguments) {
 }
 
 pattern call_statements($bare) {
-    some bubble($bare) checked_run($bare, $prefix, $arguments) as $call where {
+    some bubble($bare) checked_run($bare, $arguments) as $call where {
         $arguments <: [$first, ...],
         $arguments <: not some $positional where {
             $positional <: not keyword_argument(),
@@ -42,81 +43,105 @@ pattern call_statements($bare) {
             }
         },
         $arguments <: some `check=True` => .,
-        $call => `$[prefix]check_call($arguments)`
+        $call => `check_call($arguments)`
     }
 }
 
-pattern capture_stdout($arguments, $prefix) {
+pattern capture_stdout($arguments) {
     or {
         some or { `stdout=PIPE`, `stdout=subprocess.PIPE` } => .,
         some `capture_output=True` as $capture where {
             $arguments <: not some or { `stdout=$_`, `stderr=$_` },
-            $capture => `stderr=$[prefix]PIPE`
+            $capture => `stderr=PIPE`
         }
     }
 }
 
-pattern output_statements($bare, $prefix) {
-    some bubble($bare, $prefix) checked_run($bare, $prefix, $arguments) as $call where {
-        $arguments <: capture_stdout($arguments, $prefix),
+pattern output_statements($bare) {
+    some bubble($bare) checked_run($bare, $arguments) as $call where {
+        $arguments <: capture_stdout($arguments),
         $arguments <: maybe some `input=None` => .,
         $arguments <: some `check=True` => .,
-        $call => `$[prefix]check_output($arguments)`
+        $call => `check_output($arguments)`
     }
 }
 
-pattern output_attribute($bare, $prefix) {
+pattern output_attribute($bare) {
     `$call.stdout` as $output where {
-        $call <: checked_run($bare, $prefix, $arguments),
-        $arguments <: capture_stdout($arguments, $prefix),
+        $call <: checked_run($bare, $arguments),
+        $arguments <: capture_stdout($arguments),
         $arguments <: maybe some `input=None` => .,
         $arguments <: some `check=True` => .,
-        $output => `$[prefix]check_output($arguments)`
+        $output => `check_output($arguments)`
+    }
+}
+
+pattern subprocess_import($name) {
+    `from subprocess import $names` where {
+        $names <: contains $name as $bound where { $bound <: not within aliased_import() }
+    }
+}
+
+pattern shadows_name($name, $source) {
+    or {
+        assignment(left=$target) where { $target <: contains $name },
+        function_definition(name=$name),
+        class_definition(name=$name),
+        function_definition(parameters=$parameters) where { $parameters <: contains $name },
+        aliased_import(alias=$name),
+        import_from_statement(module_name=$module) as $statement where {
+            $module <: not $source,
+            $statement <: contains $name as $binding where {
+                $binding <: not within aliased_import(),
+                $binding <: not within dotted_name() as $dotted where { $module <: $dotted }
+            }
+        }
     }
 }
 
 module($statements) where {
     $bare = false,
     $statements <: or {
-        contains `from subprocess import $names` where {
-            $names <: contains `run`,
-            $bare = true
-        },
-        contains `import subprocess`
+        some subprocess_import(name=`run`) where { $bare = true },
+        some `import subprocess`
     },
-    $statements <: maybe contains `from subprocess import $names` as $import where {
-        $names <: contains `run`,
-        $added = [],
-        $bare_prefix = ``,
-        if ($statements <: or {
-            contains output_attribute($bare, $bare_prefix),
-            output_statements($bare, $bare_prefix),
-            contains block(statements=$body) where { $body <: output_statements($bare, $bare_prefix) }
-        }) {
-            if ($names <: not contains `check_output`) { $added += "check_output" },
-            if ($names <: not contains `PIPE`) {
-                if ($statements <: contains keyword_argument(name=`capture_output`, value=`True`)) { $added += "PIPE" }
-            }
-        },
-        if ($statements <: or {
-            call_statements($bare),
-            contains block(statements=$body) where { $body <: call_statements($bare) }
-        }) {
-            if ($names <: not contains `check_call`) { $added += "check_call" }
-        },
-        $joined = join(list=$added, separator=", "),
-        $joined <: not "",
-        $import => `from subprocess import $names, $joined`
+    $added = [],
+    if ($statements <: or {
+        contains output_attribute($bare),
+        output_statements($bare),
+        contains block(statements=$body) where { $body <: output_statements($bare) }
+    }) {
+        $statements <: not contains shadows_name(name=`check_output`, source="subprocess"),
+        if ($statements <: not some subprocess_import(name=`check_output`)) { $added += "check_output" },
+        if ($statements <: contains keyword_argument(name=`capture_output`, value=`True`)) {
+            $statements <: not contains shadows_name(name=`PIPE`, source="subprocess"),
+            if ($statements <: not some subprocess_import(name=`PIPE`)) { $added += "PIPE" }
+        }
+    },
+    if ($statements <: or {
+        call_statements($bare),
+        contains block(statements=$body) where { $body <: call_statements($bare) }
+    }) {
+        $statements <: not contains shadows_name(name=`check_call`, source="subprocess"),
+        if ($statements <: not some subprocess_import(name=`check_call`)) { $added += "check_call" }
+    },
+    $joined = join(list=$added, separator=", "),
+    if ($joined <: not "") {
+        $statements <: or {
+            some `from subprocess import $names` as $import => `from subprocess import $names, $joined`,
+            some `import subprocess` as $import => `$import
+from subprocess import $joined`
+        }
     },
     $statements <: maybe call_statements($bare),
     $statements <: maybe contains bubble($bare) block(statements=$body) where {
         $body <: call_statements($bare)
     },
-    $statements <: maybe output_statements($bare, $output_prefix),
+    $statements <: maybe output_statements($bare),
     $statements <: maybe contains bubble($bare) block(statements=$body) where {
-        $body <: output_statements($bare, $output_prefix)
+        $body <: output_statements($bare)
     },
-    $statements <: maybe contains bubble($bare) output_attribute($bare, $output_prefix)
+    $statements <: maybe contains bubble($bare) output_attribute($bare)
 }
 ```
 
@@ -194,7 +219,7 @@ finally:
     check_call(['git', 'rm', '--force', str(test_path)], stderr=STDOUT)
 ```
 
-## Rewrites qualified subprocess.run calls
+## Rewrites qualified subprocess.run calls with direct imports
 
 Synthetic.
 
@@ -208,8 +233,10 @@ head = subprocess.run(['git', 'rev-parse', 'HEAD'], check=True, stdout=subproces
 ```python
 import subprocess
 
-subprocess.check_call(['git', 'fetch'])
-head = subprocess.check_output(['git', 'rev-parse', 'HEAD'])
+from subprocess import check_output, check_call
+
+check_call(['git', 'fetch'])
+head = check_output(['git', 'rev-parse', 'HEAD'])
 ```
 
 ## Preserves captured stderr on failure
@@ -277,4 +304,17 @@ from subprocess import run
 
 run(['git', 'status'], stderr=pipe, check=True)
 run(['git', 'status'], -1, None, None, pipe, check=True)
+```
+
+## Keeps a qualified call when the direct name is shadowed
+
+Synthetic.
+
+```python
+import subprocess
+
+
+def fetch(check_call):
+    subprocess.run(['git', 'fetch'], check=True)
+    return check_call()
 ```

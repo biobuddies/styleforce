@@ -3,8 +3,8 @@ title: Suppress nonzero exits from run with check=False
 ---
 
 For a discarded result, suppress `CalledProcessError` around `check_call`. When reading stdout,
-return the failed process's output as well. Preserve stderr capture for `capture_output=True`.
-Errors that prevent the process from running still propagate.
+catch `CalledProcessError` inline and recover its output. Preserve stderr capture for `capture_output=True`.
+Rewrites use direct imports. Errors that prevent the process from running still propagate.
 
 ```grit
 engine marzano(0.1)
@@ -37,8 +37,8 @@ pattern unchecked_call($bare) {
             }
         },
         $arguments <: some `check=False` => .,
-        $call => `with contextlib.suppress(subprocess.CalledProcessError):
-    subprocess.check_call($arguments)`
+        $call => `with suppress(CalledProcessError):
+    check_call($arguments)`
     }
 }
 
@@ -47,7 +47,7 @@ pattern capture_stdout($arguments) {
         some or { `stdout=PIPE`, `stdout=subprocess.PIPE` } => .,
         some `capture_output=True` as $capture where {
             $arguments <: not some or { `stdout=$_`, `stderr=$_` },
-            $capture => `stderr=subprocess.PIPE`
+            $capture => `stderr=PIPE`
         }
     }
 }
@@ -57,17 +57,59 @@ pattern unchecked_piped_call($bare) {
         $arguments <: capture_stdout($arguments),
         $arguments <: maybe some `input=None` => .,
         $arguments <: some `check=False` => .,
-        $call => `check_output_unchecked($arguments)`
+        $call => `with suppress(CalledProcessError):
+    check_output($arguments)`
     }
 }
 
-pattern unchecked_output($bare) {
-    `$call.stdout` as $output where {
+pattern unchecked_stdout($bare, $arguments, $suffix) {
+    or {
+        `$call.stdout` where { $suffix = `` },
+        `$call.stdout.strip()` where { $suffix = `.strip()` }
+    } where {
         $call <: unchecked_run($bare, $arguments),
         $arguments <: capture_stdout($arguments),
         $arguments <: maybe some `input=None` => .,
-        $arguments <: some `check=False` => .,
-        $output => `check_output_unchecked($arguments)`
+        $arguments <: some `check=False` => .
+    }
+}
+
+pattern unchecked_stdout_statement($bare) {
+    some bubble($bare) or {
+        `return $value` as $statement where {
+            $value <: unchecked_stdout($bare, $arguments, $suffix),
+            $statement => `try:
+    return check_output($arguments)$[suffix]
+except CalledProcessError as process_error:
+    return process_error.output$[suffix]`
+        },
+        `$target = $value` as $statement where {
+            $target <: identifier(),
+            $value <: or {
+                unchecked_stdout($bare, $arguments, $suffix) where {
+                    $statement => `try:
+    $target = check_output($arguments)$[suffix]
+except CalledProcessError as process_error:
+    $target = process_error.output$[suffix]`
+                },
+                or { `$fallback or $stdout`, `($fallback or $stdout)` } where {
+                    $stdout <: unchecked_stdout($bare, $arguments, $suffix),
+                    $arguments <: not contains identifier() as $read where { $read <: $target },
+                    $statement => `$target = $fallback
+if not $target:
+    try:
+        $target = check_output($arguments)$[suffix]
+    except CalledProcessError as process_error:
+        $target = process_error.output$[suffix]`
+                }
+            }
+        }
+    }
+}
+
+pattern subprocess_import($name) {
+    `from subprocess import $names` where {
+        $names <: contains $name as $bound where { $bound <: not within aliased_import() }
     }
 }
 
@@ -75,83 +117,101 @@ pattern python_import() {
     or { import_statement(), import_from_statement(), future_import_statement() }
 }
 
+pattern shadows_name($name, $source) {
+    or {
+        assignment(left=$target) where { $target <: contains $name },
+        function_definition(name=$name),
+        class_definition(name=$name),
+        function_definition(parameters=$parameters) where { $parameters <: contains $name },
+        aliased_import(alias=$name),
+        import_from_statement(module_name=$module) as $statement where {
+            $module <: not $source,
+            $statement <: contains $name as $binding where {
+                $binding <: not within aliased_import(),
+                $binding <: not within dotted_name() as $dotted where { $module <: $dotted }
+            }
+        }
+    }
+}
+
 module($statements) where {
     $bare = false,
     $statements <: or {
-        contains `from subprocess import $names` where {
-            $names <: contains `run`,
-            $bare = true
-        },
-        contains `import subprocess`
+        some subprocess_import(name=`run`) where { $bare = true },
+        some `import subprocess`
     },
-    $reuse_helper = false,
-    if ($statements <: some function_definition(name=`check_output_unchecked`, body=$body) where {
-        $body <: contains `return subprocess.check_output(*args, **kwargs)`,
-        $body <: contains `return error.output`
-    }) {
-        $reuse_helper = true
-    },
-    if (or { $reuse_helper <: true, $statements <: not contains `check_output_unchecked` }) {
-        $unchecked_output = false,
-        $unchecked_call = false,
-        if ($statements <: or {
-            contains unchecked_output($bare),
-            unchecked_piped_call($bare),
-            contains block(statements=$body) where { $body <: unchecked_piped_call($bare) }
-        }) {
-            $unchecked_output = true
+    $plain = false,
+    $piped = false,
+    $stdout = false,
+    if ($statements <: or {
+        unchecked_call($bare),
+        contains block(statements=$body) where { $body <: unchecked_call($bare) }
+    }) { $plain = true },
+    if ($statements <: or {
+        unchecked_piped_call($bare),
+        contains block(statements=$body) where { $body <: unchecked_piped_call($bare) }
+    }) { $piped = true },
+    if ($statements <: or {
+        unchecked_stdout_statement($bare),
+        contains block(statements=$body) where { $body <: unchecked_stdout_statement($bare) }
+    }) { $stdout = true },
+    if (or { $plain <: true, $piped <: true, $stdout <: true }) {
+        $added = [],
+        $subprocess_import = ``,
+        $contextlib_import = ``,
+        $statements <: not contains shadows_name(name=`CalledProcessError`, source="subprocess"),
+        if ($statements <: not some subprocess_import(name=`CalledProcessError`)) {
+            $added += "CalledProcessError"
         },
-        if ($statements <: or {
-            unchecked_call($bare),
-            contains block(statements=$body) where { $body <: unchecked_call($bare) }
-        }) {
-            $unchecked_call = true
+        if (or { $plain <: true, $piped <: true }) {
+            $statements <: not contains shadows_name(name=`suppress`, source="contextlib"),
+            if ($statements <: not some `from contextlib import $names` where {
+                $names <: contains `suppress` as $bound where { $bound <: not within aliased_import() }
+            }) {
+                $contextlib_import = `from contextlib import suppress
+`
+            }
         },
-        if (or { $unchecked_output <: true, $unchecked_call <: true }) {
-            $subprocess_import = ``,
-            $contextlib_import = ``,
-            $helper = ``,
-            if ($statements <: not contains `import subprocess`) {
-                $subprocess_import = `import subprocess
+        if ($plain <: true) {
+            $statements <: not contains shadows_name(name=`check_call`, source="subprocess"),
+            if ($statements <: not some subprocess_import(name=`check_call`)) { $added += "check_call" }
+        },
+        if ($stdout <: true) { $statements <: not contains `process_error` },
+        if (or { $piped <: true, $stdout <: true }) {
+            $statements <: not contains shadows_name(name=`check_output`, source="subprocess"),
+            if ($statements <: not some subprocess_import(name=`check_output`)) { $added += "check_output" },
+            if ($statements <: contains keyword_argument(name=`capture_output`, value=`True`)) {
+                $statements <: not contains shadows_name(name=`PIPE`, source="subprocess"),
+                if ($statements <: not some subprocess_import(name=`PIPE`)) { $added += "PIPE" }
+            }
+        },
+        $joined = join(list=$added, separator=", "),
+        if ($joined <: not "") {
+            $subprocess_import = `from subprocess import $joined
 `
-            },
-            if ($unchecked_call <: true) {
-                if ($statements <: not contains `import contextlib`) {
-                    $contextlib_import = `import contextlib
-`
-                }
-            },
-            if (and { $unchecked_output <: true, $reuse_helper <: false }) {
-                $helper = `
-
-def check_output_unchecked(*args, **kwargs):
-    try:
-        return subprocess.check_output(*args, **kwargs)
-    except subprocess.CalledProcessError as error:
-        return error.output
-
-`
-            },
-            if (or { $contextlib_import <: not "", $subprocess_import <: not "", $helper <: not "" }) {
-                $statements <: some $last_import where {
-                    $last_import <: python_import(),
-                    $statements <: not some $later where {
-                        $later <: python_import(),
-                        $later <: after $last_import
-                    },
-                    $last_import => `$last_import
-$[contextlib_import]$[subprocess_import]$helper`
-                }
-            },
-            $statements <: maybe unchecked_call($bare),
-            $statements <: maybe contains bubble($bare) block(statements=$body) where {
-                $body <: unchecked_call($bare)
-            },
-            $statements <: maybe unchecked_piped_call($bare),
-            $statements <: maybe contains bubble($bare) block(statements=$body) where {
-                $body <: unchecked_piped_call($bare)
-            },
-            $statements <: maybe contains bubble($bare) unchecked_output($bare)
+        },
+        if (or { $contextlib_import <: not "", $subprocess_import <: not "" }) {
+            $statements <: some $last_import where {
+                $last_import <: python_import(),
+                $statements <: not some $later where {
+                    $later <: python_import(),
+                    $later <: after $last_import
+                },
+                $last_import => `$last_import
+$[contextlib_import]$subprocess_import`
+            }
+        },
+        $statements <: maybe unchecked_call($bare),
+        $statements <: maybe unchecked_piped_call($bare),
+        $statements <: maybe unchecked_stdout_statement($bare),
+        $statements <: maybe contains bubble($bare) block(statements=$body) where {
+            $body <: unchecked_call($bare)
+        },
+        $statements <: maybe contains bubble($bare) block(statements=$body) where {
+            $body <: unchecked_piped_call($bare)
+        },
+        $statements <: maybe contains bubble($bare) block(statements=$body) where {
+            $body <: unchecked_stdout_statement($bare)
         }
     }
 }
@@ -169,11 +229,12 @@ subprocess.run(['git', 'fetch'], check=False)
 
 ```python
 import subprocess
-import contextlib
+from contextlib import suppress
+from subprocess import CalledProcessError, check_call
 
 
-with contextlib.suppress(subprocess.CalledProcessError):
-    subprocess.check_call(['git', 'fetch'])
+with suppress(CalledProcessError):
+    check_call(['git', 'fetch'])
 ```
 
 ## Measles TABR keeps stdout on failure
@@ -196,23 +257,18 @@ def tabr() -> str:
 
 ```python
 from subprocess import DEVNULL, CalledProcessError, call, check_output, run
-import subprocess
-
-
-def check_output_unchecked(*args, **kwargs):
-    try:
-        return subprocess.check_output(*args, **kwargs)
-    except subprocess.CalledProcessError as error:
-        return error.output
+from subprocess import PIPE
 
 
 def tabr() -> str:
-    tabr = (
-        getenv('TABR')
-        or check_output_unchecked(
-            ['mise', 'tabr'], stderr=subprocess.PIPE, cwd=workdir, text=True
-        ).strip()
-    )
+    tabr = getenv('TABR')
+
+    if not tabr:
+        try:
+            tabr = check_output(['mise', 'tabr'], stderr=PIPE, cwd=workdir, text=True).strip()
+
+        except CalledProcessError as process_error:
+            tabr = process_error.output.strip()
     return validate_name('TABR', tabr) if tabr else ''
 ```
 
@@ -228,16 +284,14 @@ head = subprocess.run(['git', 'rev-parse', 'HEAD'], check=False, stdout=subproce
 
 ```python
 import subprocess
+from subprocess import CalledProcessError, check_output
 
 
-def check_output_unchecked(*args, **kwargs):
-    try:
-        return subprocess.check_output(*args, **kwargs)
-    except subprocess.CalledProcessError as error:
-        return error.output
+try:
+    head = check_output(['git', 'rev-parse', 'HEAD'])
 
-
-head = check_output_unchecked(['git', 'rev-parse', 'HEAD'])
+except CalledProcessError as process_error:
+    head = process_error.output
 ```
 
 ## Keeps a result that still needs to be a CompletedProcess
@@ -263,16 +317,12 @@ subprocess.run(['git', 'status'], stdout=subprocess.PIPE, check=False)
 
 ```python
 import subprocess
+from contextlib import suppress
+from subprocess import CalledProcessError, check_output
 
 
-def check_output_unchecked(*args, **kwargs):
-    try:
-        return subprocess.check_output(*args, **kwargs)
-    except subprocess.CalledProcessError as error:
-        return error.output
-
-
-check_output_unchecked(['git', 'status'])
+with suppress(CalledProcessError):
+    check_output(['git', 'status'])
 ```
 
 ## Keeps an unknown redirect out of check_call
