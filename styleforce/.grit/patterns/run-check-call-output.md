@@ -147,13 +147,13 @@ from subprocess import $joined`
 
 ## Styleforce formats samples through ruff
 
-From styleforce `test_patterns._ruff`.
+From styleforce `test_patterns.ruff`.
 
 ```python
 from subprocess import PIPE, run
 
 
-def _ruff(source: str) -> str:
+def ruff(source: str) -> str:
     return run(['ruff', 'format', '-'], check=True, input=source, stdout=PIPE, text=True).stdout
 ```
 
@@ -161,7 +161,7 @@ def _ruff(source: str) -> str:
 from subprocess import PIPE, run, check_output
 
 
-def _ruff(source: str) -> str:
+def ruff(source: str) -> str:
     return check_output(['ruff', 'format', '-'], input=source, text=True)
 ```
 
