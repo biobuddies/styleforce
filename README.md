@@ -27,4 +27,6 @@ Ruff isort merges and sorts imports; F401 removes unused module imports after re
 
 TODO: Consider standardizing on `subprocess.run()` in place of `call()`, `check_call()`, and
 `check_output()`. It handles input, inherited or captured output, and exit-code checking in one
-API. Compare stdout, stderr, and return codes across callers before changing the rewrite direction.
+API. For example, `run(['git', 'apply'], check=True, input=patch)` sends the patch to stdin, lets
+stdout go to the parent’s destination, and raises on failure. Compare stdout, stderr, and return
+codes across callers before changing the rewrite direction.
