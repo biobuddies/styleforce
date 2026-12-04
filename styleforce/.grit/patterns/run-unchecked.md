@@ -3,7 +3,8 @@ title: Suppress nonzero exits from run with check=False
 ---
 
 Use [`call`](https://docs.python.org/3/library/subprocess.html#subprocess.call) for unchecked
-commands without pipes when only the exit code matters or the result is discarded. Use `check_output` to drain pipes. When reading stdout, catch
+commands without pipes when only the exit code matters or the result is discarded. A discarded
+stderr-only pipe can go to `DEVNULL` while stdout stays inherited. Use `check_output` to drain pipes. When reading stdout, catch
 `CalledProcessError` inline and recover its output. Preserve stderr capture for `capture_output=True`.
 Rewrites use direct imports. Errors that prevent the process from running still propagate.
 
@@ -21,7 +22,7 @@ pattern unchecked_run($bare, $arguments) {
     }
 }
 
-pattern call_arguments($arguments) {
+pattern call_arguments($arguments, $stderr_pipe) {
     [$first, ...] where {
         $arguments <: not some $positional where {
             $positional <: not keyword_argument(),
@@ -30,9 +31,10 @@ pattern call_arguments($arguments) {
         $arguments <: not some or {
             `capture_output=$_`,
             `input=$_`,
-            keyword_argument(name=or { `stdin`, `stdout`, `stderr` }, value=$stream) where {
+            keyword_argument(name=or { `stdin`, `stdout`, `stderr` }, value=$stream) as $redirect where {
                 $stream <: not or {
-                    `None`, `DEVNULL`, `subprocess.DEVNULL`, `STDOUT`, `subprocess.STDOUT`
+                    `None`, `DEVNULL`, `subprocess.DEVNULL`, `STDOUT`, `subprocess.STDOUT`,
+                    $_ where { $stderr_pipe <: true, $redirect <: keyword_argument(name=`stderr`) }
                 }
             }
         }
@@ -41,7 +43,7 @@ pattern call_arguments($arguments) {
 
 pattern to_call($bare) {
     unchecked_run($bare, $arguments) as $run where {
-        $arguments <: call_arguments($arguments),
+        $arguments <: call_arguments($arguments, stderr_pipe=false),
         $arguments <: some `check=False` => .,
         $run => `call($arguments)`
     }
@@ -58,7 +60,7 @@ pattern unchecked_returncode($bare) {
             assignment(left=$status), augmented_assignment(left=$status),
             delete_statement(), for_statement(left=$status)
         },
-        $arguments <: call_arguments($arguments),
+        $arguments <: call_arguments($arguments, stderr_pipe=false),
         $arguments <: some `check=False` => .,
         $status => `call($arguments)`
     }
@@ -68,7 +70,7 @@ pattern assigned_returncode($bare, $statements) {
     some bubble($bare, $statements) `$result = $run` as $assignment where {
         $result <: identifier(),
         $run <: unchecked_run($bare, $arguments),
-        $arguments <: call_arguments($arguments),
+        $arguments <: call_arguments($arguments, stderr_pipe=false),
         $arguments <: not contains identifier() as $read where { $read <: $result },
         $statements <: some $use where {
             $use <: after $assignment,
@@ -165,20 +167,68 @@ pattern python_import() {
     or { import_statement(), import_from_statement(), future_import_statement() }
 }
 
-pattern shadows_name($name, $source) {
+pattern rebinds_name($name) {
     or {
         assignment(left=$target) where { $target <: contains $name },
         function_definition(name=$name),
         class_definition(name=$name),
-        function_definition(parameters=$parameters) where { $parameters <: contains $name },
-        aliased_import(alias=$name),
-        import_from_statement(module_name=$module) as $statement where {
-            $module <: not $source,
-            $statement <: contains $name as $binding where {
-                $binding <: not within aliased_import(),
-                $binding <: not within dotted_name() as $dotted where { $module <: $dotted }
+        function_definition(parameters=$parameters) where { $parameters <: contains $name }
+    }
+}
+
+pattern foreign_import($name, $source) {
+    import_from_statement(module_name=$module) as $statement where {
+        $module <: not $source,
+        $statement <: contains $name as $binding where {
+            $binding <: not within aliased_import(),
+            $binding <: not within dotted_name() as $dotted where { $module <: $dotted }
+        }
+    }
+}
+
+pattern shadows_name($name, $source) {
+    or { rebinds_name($name), aliased_import(alias=$name), foreign_import($name, $source) }
+}
+
+pattern known_pipe($statements) {
+    or {
+        `subprocess.PIPE` where {
+            $statements <: some `import subprocess`,
+            $statements <: not contains shadows_name(name=`subprocess`, source="subprocess")
+        },
+        identifier() as $name where {
+            $statements <: some `from subprocess import $names` where {
+                $names <: contains or {
+                    aliased_import(name=$original, alias=$name) where { $original <: "PIPE" },
+                    `PIPE` as $bound where { $bound <: $name, $bound <: not within aliased_import() }
+                }
+            },
+            $statements <: not contains or {
+                rebinds_name($name),
+                foreign_import($name, source="subprocess"),
+                aliased_import(name=$original, alias=$name) as $alias where {
+                    $alias <: not within import_from_statement(module_name=$origin) where {
+                        $origin <: "subprocess",
+                        $original <: "PIPE"
+                    }
+                }
             }
         }
+    }
+}
+
+pattern discard_stderr_pipe($bare, $statements) {
+    some bubble($bare, $statements) unchecked_run($bare, $arguments) as $run where {
+        $arguments <: call_arguments($arguments, stderr_pipe=true),
+        $arguments <: not some `stdout=$value` where { $value <: not `None` },
+        $arguments <: some `stderr=$stream` as $stderr where { $stream <: known_pipe($statements) },
+        $arguments <: some `check=False` => .,
+        if ($arguments <: some `stdout=None`) {
+            $stderr => `stderr=DEVNULL`
+        } else {
+            $stderr => `stdout=None, stderr=DEVNULL`
+        },
+        $run => `call($arguments)`
     }
 }
 
@@ -189,6 +239,7 @@ module($statements) where {
         some `import subprocess`
     },
     $plain = false,
+    $stderr_pipe = false,
     $piped = false,
     $stdout = false,
     if ($statements <: or {
@@ -201,6 +252,10 @@ module($statements) where {
         }
     }) { $plain = true },
     if ($statements <: or {
+        discard_stderr_pipe($bare, $statements),
+        contains block(statements=$body) where { $body <: discard_stderr_pipe($bare, $statements) }
+    }) { $stderr_pipe = true },
+    if ($statements <: or {
         unchecked_piped_call($bare),
         contains block(statements=$body) where { $body <: unchecked_piped_call($bare) }
     }) { $piped = true },
@@ -208,7 +263,7 @@ module($statements) where {
         unchecked_stdout_statement($bare),
         contains block(statements=$body) where { $body <: unchecked_stdout_statement($bare) }
     }) { $stdout = true },
-    if (or { $plain <: true, $piped <: true, $stdout <: true }) {
+    if (or { $plain <: true, $stderr_pipe <: true, $piped <: true, $stdout <: true }) {
         $added = [],
         $subprocess_import = ``,
         $contextlib_import = ``,
@@ -227,9 +282,13 @@ module($statements) where {
 `
             }
         },
-        if ($plain <: true) {
+        if (or { $plain <: true, $stderr_pipe <: true }) {
             $statements <: not contains shadows_name(name=`call`, source="subprocess"),
             if ($statements <: not some subprocess_import(name=`call`)) { $added += "call" }
+        },
+        if ($stderr_pipe <: true) {
+            $statements <: not contains shadows_name(name=`DEVNULL`, source="subprocess"),
+            if ($statements <: not some subprocess_import(name=`DEVNULL`)) { $added += "DEVNULL" }
         },
         if ($stdout <: true) { $statements <: not contains `process_error` },
         if (or { $piped <: true, $stdout <: true }) {
@@ -257,6 +316,10 @@ $[contextlib_import]$subprocess_import`
             }
         },
         $statements <: maybe unchecked_call($bare),
+        $statements <: maybe discard_stderr_pipe($bare, $statements),
+        $statements <: maybe contains bubble($bare, $statements) block(statements=$body) where {
+            $body <: discard_stderr_pipe($bare, $statements)
+        },
         $statements <: maybe contains bubble($bare) unchecked_returncode($bare),
         $statements <: maybe assigned_returncode($bare, $statements),
         $statements <: maybe contains bubble($bare) function_definition(body=block(statements=$body)) where {
@@ -425,16 +488,56 @@ with suppress(CalledProcessError):
     check_output(['git', 'status'])
 ```
 
-## Keeps a stderr-only pipe on run
+## Discards a stderr-only pipe and inherits stdout
 
-Synthetic. The alias supplies `PIPE`. `call` cannot drain it, and `check_output` would also capture
-stdout, which this command streams.
+Synthetic. The caller discards the captured stderr. Redirect it to `DEVNULL`, so the child
+writes to a null device instead of a pipe. Stdout still goes to the parent's destination.
 
 ```python
 from subprocess import PIPE as pipe
 from subprocess import run
 
 run(['git', 'status'], stderr=pipe, check=False)
+```
+
+```python
+from subprocess import PIPE as pipe
+from subprocess import run
+from subprocess import call, DEVNULL
+
+
+call(['git', 'status'], stdout=None, stderr=DEVNULL)
+```
+
+## Reuses an explicit stdout inheritance redirect
+
+Synthetic.
+
+```python
+import subprocess
+
+subprocess.run(['git', 'status'], stdout=None, stderr=subprocess.PIPE, check=False)
+```
+
+```python
+import subprocess
+from subprocess import call, DEVNULL
+
+
+call(['git', 'status'], stdout=None, stderr=DEVNULL)
+```
+
+## Keeps a shadowed stderr alias on run
+
+Synthetic.
+
+```python
+from subprocess import PIPE as pipe
+from subprocess import run
+
+
+def status(pipe):
+    run(['git', 'status'], stderr=pipe, check=False)
 ```
 
 ## Keeps an unresolved redirect on run
