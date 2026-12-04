@@ -241,6 +241,10 @@ with suppress(CalledProcessError):
 
 From [measles `tabr`](https://github.com/biobuddies/measles/pull/122).
 
+The result is still provisional. A whole-system evaluation of stdout, stderr, and return codes
+should guide the next revision. If standardizing on `check_call` and `check_output` improves
+readability, this example shows how to do it while preserving the current behavior.
+
 ```python
 from subprocess import DEVNULL, CalledProcessError, call, check_output, run
 
