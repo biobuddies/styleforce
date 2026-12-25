@@ -12,6 +12,7 @@ drops the hang. Use `run` or `check_output` to read output. Bare calls change on
 engine marzano(0.1)
 language python
 
+// dup popen-pipe-devnull.md unread_pipes
 pattern piped_stream($prefix) {
     keyword_argument(name=or { `stdin`, `stdout`, `stderr` }, value=$stream) where {
         $stream <: or {
