@@ -19,7 +19,7 @@ pre-commit = [
     'basedpyright',
     'cookiecutter',
     'django-upgrade',
-    'djlint',
+    'djlint>=1.45.0',
     'hadolint-py @ git+https://github.com/AleksaC/hadolint-py.git',
     'pre-commit-hooks',
     'pyrefly',
@@ -35,6 +35,9 @@ test = [
     'pytest-cov',
 ]
 
+[project.urls]
+source = 'https://github.com/biobuddies/styleforce'
+
 [tool.coverage.run]
 source_pkgs = ['styleforce']
 
@@ -43,6 +46,15 @@ norecursedirs = ['.venv', 'node_modules', 'vendor', '{{cookiecutter.dot}}']
 
 [tool.basedpyright]
 extends = '.biobuddies/basedpyright.toml'
+
+[tool.djlint]
+close_void_tags = true
+format_attribute_template_tags = true
+indent = 4
+max_attribute_length = 100
+max_blank_lines = 1
+max_line_length = 100
+quote_style = 'single'
 
 [tool.ruff]
 extend = '.biobuddies/ruff.toml'
