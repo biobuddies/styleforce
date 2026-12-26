@@ -1,6 +1,6 @@
 concurrency:
-    group: act-${{ github.event_name == 'push' && 'main' || github.ref }}
-    cancel-in-progress: ${{ github.event_name != 'push' }}
+    group: ${{ github.workflow }}-${{ github.ref }}
+    cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 defaults:
     run:
@@ -25,7 +25,20 @@ jobs:
             - run: mise set-environment
             - run: mise pre-commit
 
+    tabularize:
+        runs-on: ubuntu-latest
+        steps:
+            - uses: actions/checkout@v7
+            - uses: jdx/mise-action@v4
+              with:
+                  experimental: true
+                  log_level: error
+                  install: false
+            - run: mise set-environment
+            - run: mise tabularize
+
     test-release:
+        needs: [check, tabularize]
         runs-on: ubuntu-latest
         permissions:
             contents: write
@@ -44,6 +57,10 @@ jobs:
             - run: mise build
             - run: mise twine-check
             - run: mise test
+            - name: Check the installed wheel outside the source tree
+              run: |
+                  uv tool run --directory dist --from "$PWD"/dist/*.whl --with pytest \
+                      pytest --import-mode=importlib ../test_boilerplate.py
             # TODO: delete the tag and release when a later build or publish job fails
             - if: github.event_name == 'push'
               env:
