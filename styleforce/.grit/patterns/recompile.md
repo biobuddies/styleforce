@@ -5,11 +5,24 @@ title: Import re.compile as recompile
 `from re import compile as recompile` keeps calls concise without shadowing Python's built-in
 `compile`. Import every other `re` attribute by its bound name too. Ruff isort merges and sorts
 imports. Keep `import re` only when the module itself is used as a value. Built-in `compile` without
-a matching import stays put.
+a matching import stays put. Rename a result named `match` to `matched` or `match_result` before
+importing `match`. Report conflicting names or references across scopes.
 
 ```grit
 engine marzano(0.1)
 language python
+
+pattern match_scope() {
+    or { function_definition(), class_definition(), lambda(), module() }
+}
+
+pattern match_reference() {
+    identifier() as $reference where {
+        $reference <: `match`,
+        $reference <: not within attribute(attribute=`match`),
+        $reference <: not within keyword_argument(name=`match`)
+    }
+}
 
 module($statements) where {
     $statements <: or {
@@ -34,6 +47,35 @@ module($statements) where {
         }
     },
     $statements <: maybe contains `import re` as $import where {
+        if ($statements <: contains attribute(object=`re`, attribute=`match`)) {
+            if ($statements <: contains or {
+                named_expression(name=`match`, value=call(function=`re.match`)),
+                assignment(left=`match`, right=call(function=`re.match`))
+            } as $binding) {
+                $binding <: within match_scope() as $scope,
+                if ($statements <: contains match_reference() as $other where {
+                    $other <: within match_scope() as $owner,
+                    $owner <: not $scope
+                }) {
+                    log(message="ERROR: recompile: match spans multiple scopes")
+                },
+                $result = `matched`,
+                if ($statements <: contains `matched`) {
+                    $result = `match_result`,
+                    if ($statements <: contains `match_result`) {
+                        log(message="ERROR: recompile: matched and match_result already exist")
+                    }
+                },
+                $statements <: contains bubble($result) or {
+                    keyword_argument(name=`match`, value=`match`) => `match=$result`,
+                    match_reference() => `$result`
+                }
+            } else {
+                if ($statements <: contains match_reference()) {
+                    log(message="ERROR: recompile: match is shadowed")
+                }
+            }
+        },
         $imports = [],
         $statements <: contains bubble($imports) attribute(object=`re`, attribute=$name) as $use where {
             $name <: or {
@@ -226,4 +268,73 @@ import re
 
 register(re)
 pattern = recompile('first')
+```
+
+## Keep the imported function callable on every line
+
+From helicopyter's Cloudflare provider.
+
+```python
+import re
+
+kept = ''.join(
+    line for line in lines if not (match := re.match(pattern, line)) or match[1] in services
+)
+```
+
+```python
+from re import match
+
+kept = ''.join(
+    line for line in lines if not (matched := match(pattern, line)) or matched[1] in services
+)
+```
+
+## Use match_result when matched is taken
+
+```python
+import re
+
+
+def parse(line, matched):
+    match = re.match(pattern, line)
+    return matched, match.group(), parser.match(line)
+```
+
+```python
+from re import match
+
+
+def parse(line, matched):
+    match_result = match(pattern, line)
+    return matched, match_result.group(), parser.match(line)
+```
+
+## Both result names are taken
+
+```python
+import re
+
+match = re.match(pattern, line)
+print(matched, match_result, match)
+```
+
+```error
+RuntimeError: recompile: matched and match_result already exist
+```
+
+## Separate bindings require review
+
+```python
+import re
+
+match = re.match(pattern, line)
+
+
+def other(match):
+    return match
+```
+
+```error
+RuntimeError: recompile: match spans multiple scopes
 ```
