@@ -184,5 +184,6 @@ Steps:
 
 ## Report all formatting errors together
 
-Collect diagnostics across matches, rules, and files. Include each filename, location, and rule,
-leave files with errors unchanged, and exit nonzero after reporting all errors.
+Collect diagnostics across matches, rules, and files. Report each error with its rule and source
+location, e.g. `path/to/file.py:123: recompile: matched and match_result already exist`. Exit
+nonzero after reporting all errors.
