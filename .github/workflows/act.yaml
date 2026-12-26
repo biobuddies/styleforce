@@ -102,7 +102,10 @@ jobs:
             - uses: jdx/mise-action@v4
               with:
                   experimental: true
-            - run: mise set-environment
+            # macOS Bash 3 cannot uppercase names in mise set-environment.
+            - run: |
+                  tabr=$(mise tabr)
+                  echo "TABR=$tabr" >> "$GITHUB_ENV"
             - run: mise build
             - run: mise twine-check
             - uses: actions/upload-artifact@v4
