@@ -25,6 +25,17 @@ jobs:
             - run: mise set-environment
             - run: mise pre-commit
 
+    tabularize:
+        runs-on: ubuntu-latest
+        steps:
+            - uses: actions/checkout@v7
+            - uses: jdx/mise-action@v4
+              with:
+                  experimental: true
+                  install: false
+            - run: mise set-environment
+            - run: mise tabularize
+
     test-release:
         runs-on: ubuntu-latest
         permissions:
