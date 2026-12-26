@@ -181,3 +181,9 @@ Steps:
 * Test each architecture's wheel: `parallel-builds` builds macOS arm64 and Linux x86-64 and arm64
   wheels without importing them, and `mise test` imports the source tree beside the native module
   that `mise build` extracts from the local wheel.
+
+## Report all formatting errors together
+
+Collect diagnostics across matches, rules, and files. Report each error with its rule and source
+location, e.g. `path/to/file.py:123: recompile: matched and match_result already exist`. Exit
+nonzero after reporting all errors.

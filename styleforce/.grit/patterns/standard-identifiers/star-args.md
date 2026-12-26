@@ -61,6 +61,9 @@ From helicopyter `Block`.
 
 ```python
 class Block:
+    def __init__(self, *labels: str) -> None:
+        self.labels = labels
+
     def __call__(self, *labels: str) -> Block:
         return Block(self.kind, *self.labels, *labels)
 
@@ -71,12 +74,47 @@ def tag(*labels: str) -> Block:
 
 ```python
 class Block:
+    def __init__(self, *args: str) -> None:
+        self.labels = args
+
     def __call__(self, *args: str) -> Block:
         return Block(self.kind, *self.labels, *args)
 
 
 def tag(*args: str) -> Block:
     return Block('tag', labels=args)
+```
+
+## Class attributes keep their names
+
+```python
+from dataclasses import dataclass
+from typing import ClassVar
+
+
+@dataclass
+class Block:
+    kind: str
+    labels: ClassVar[tuple[str, ...]] = ()
+
+    @classmethod
+    def extend(cls, *labels: str) -> None:
+        cls.labels = (*cls.labels, *labels)
+```
+
+```python
+from dataclasses import dataclass
+from typing import ClassVar
+
+
+@dataclass
+class Block:
+    kind: str
+    labels: ClassVar[tuple[str, ...]] = ()
+
+    @classmethod
+    def extend(cls, *args: str) -> None:
+        cls.labels = (*cls.labels, *args)
 ```
 
 ## Unused variadic keeps its leading underscore
